@@ -30,6 +30,8 @@ struct TrackedPed {
     int weaponId = -1;
     bool hasReacted = false;
     uint32_t lastReactionMs = 0;
+    bool hasCombatTask = false;
+    uint32_t combatTaskUntilMs = 0;
 };
 
 struct ThreatEvent {
@@ -221,10 +223,63 @@ void ApplyFleeTask(int defenderRef, int attackerRef) {
 }
 
 void ApplyDefendTask(int defenderRef, int attackerRef) {
-    const int duration = ClampInt(
-        cfg->GetInt("AttackDurationMs", 5000, "REACTION"), 1000, 15000);
-    // Timed combat task lets ambient AI resume if the threat disappears.
-    Command<TASK_KILL_CHAR_ON_FOOT_TIMED>(defenderRef, attackerRef, duration);
+    // 05E2 / TASK_KILL_CHAR_ON_FOOT is the weapon-using combat task.
+    // The timed 07A5 task can fall back to the ped's unarmed fight style.
+    Command<TASK_KILL_CHAR_ON_FOOT>(defenderRef, attackerRef);
+}
+
+void ProcessExpiredCombatTasks(uint32_t now) {
+    for (int i = 0; i < g_trackedCount; ++i) {
+        TrackedPed& entry = g_tracked[i];
+        if (!entry.hasCombatTask || static_cast<int32_t>(now - entry.combatTaskUntilMs) < 0)
+            continue;
+        if (CPed* ped = CPools::GetPed(entry.ref)) {
+            if (IsAliveOnFoot(ped)) Command<CLEAR_CHAR_TASKS>(entry.ref);
+        }
+        entry.hasCombatTask = false;
+    }
+}
+
+void OnWeaponFire(CWeapon* /*weapon*/, CEntity* owner, CVector* /*start*/,
+                  CVector* /*barrel*/, CEntity* target, CVector* targetPos,
+                  CVector* /*driveByPos*/) {
+    if (!cfg->GetBool("Enabled", true, "GENERAL") ||
+        !cfg->GetBool("ReactToGunfire", true, "REACTION")) return;
+    if (!owner || !owner->IsPed()) return;
+
+    CPed* shooter = static_cast<CPed*>(owner);
+    const int shooterRef = CPools::GetPedRef(shooter);
+    if (shooterRef < 0) return;
+
+    CPed* victim = nullptr;
+    if (target && target->IsPed()) {
+        CPed* targetPed = static_cast<CPed*>(target);
+        if (targetPed->IsPlayer() || FindTracked(CPools::GetPedRef(targetPed)) >= 0)
+            victim = targetPed;
+    }
+
+    // When the shot has no ped lock (missed shots / free aim), infer the
+    // civilian nearest to the shot's target position so nearby armed peds
+    // can still react to gunfire instead of waiting for a bullet hit.
+    if (!victim && targetPos) {
+        const float radius = ClampFloat(
+            cfg->GetFloat("GunfireVictimRadius", 18.0f, "REACTION"), 5.0f, 60.0f);
+        const float radiusSqr = radius * radius;
+        float nearestSqr = radiusSqr;
+        for (int i = 0; i < g_trackedCount; ++i) {
+            if (g_tracked[i].ref == shooterRef) continue;
+            CPed* candidate = CPools::GetPed(g_tracked[i].ref);
+            if (!candidate || !IsAliveOnFoot(candidate)) continue;
+            const float distanceSqr = DistanceSquared(candidate->GetPosition(), *targetPos);
+            if (distanceSqr <= nearestSqr) {
+                nearestSqr = distanceSqr;
+                victim = candidate;
+            }
+        }
+    }
+
+    if (!victim) return;
+    QueueThreat(CPools::GetPedRef(victim), shooterRef);
 }
 
 void ProcessThreat(const ThreatEvent& threat, uint32_t now, int& reactionsThisScan) {
@@ -259,6 +314,8 @@ void ProcessThreat(const ThreatEvent& threat, uint32_t now, int& reactionsThisSc
         if (!defender || !IsAliveOnFoot(defender)) continue;
 
         const bool isVictim = (entry.ref == threat.victimRef);
+        // The shooter must never be selected as one of their own defenders.
+        if (entry.ref == threat.attackerRef) continue;
         if (isVictim) {
             if (!cfg->GetBool("SelfDefense", true, "REACTION")) continue;
         } else {
@@ -283,6 +340,10 @@ void ProcessThreat(const ThreatEvent& threat, uint32_t now, int& reactionsThisSc
             // combat task so the AI does not fall back to its unarmed style.
             defender->SetCurrentWeapon(static_cast<eWeaponType>(entry.weaponId));
             ApplyDefendTask(entry.ref, threat.attackerRef);
+            const uint32_t duration = static_cast<uint32_t>(ClampInt(
+                cfg->GetInt("AttackDurationMs", 5000, "REACTION"), 1000, 15000));
+            entry.hasCombatTask = true;
+            entry.combatTaskUntilMs = now + duration;
         }
 
         entry.hasReacted = true;
@@ -333,6 +394,8 @@ ON_MOD_LOAD() {
     if (g_rngState == 0) g_rngState = 0xA341316Cu;
 
     logger->Info("ArmedNpc 0.2.0 loaded");
+    Events::weaponFireEvent += OnWeaponFire;
+
     Events::pedDamageResponseEvent += [](
         CPedDamageResponseCalculator* calculator,
         CPed* victim,
@@ -364,5 +427,6 @@ ON_MOD_LOAD() {
         // Drain the small, bounded threat queue every frame so defensive
         // reactions do not wait for the next ped-pool scan interval.
         ProcessThreatQueue(now);
+        ProcessExpiredCombatTasks(now);
     };
 }
