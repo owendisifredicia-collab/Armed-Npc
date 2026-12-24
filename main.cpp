@@ -27,6 +27,7 @@ struct TrackedPed {
     int ref = -1;
     Personality personality = Personality::Normal;
     bool armed = false;
+    int weaponId = -1;
     bool hasReacted = false;
     uint32_t lastReactionMs = 0;
 };
@@ -169,7 +170,7 @@ void TrackNewCivilian(CPed* ped) {
     entry.ref = ref;
     entry.personality = ChoosePersonality();
 
-    const int chance = ClampInt(cfg->GetInt("WeaponChance", 65, "GENERAL"), 0, 100);
+    const int chance = ClampInt(cfg->GetInt("WeaponChance", 100, "GENERAL"), 0, 100);
     if (RandomRange(100) >= chance) return;
 
     const int weaponId = ChooseWeapon();
@@ -179,6 +180,8 @@ void TrackNewCivilian(CPed* ped) {
     const int result = ped->GiveWeapon(static_cast<eWeaponType>(weaponId), ammo, true);
     entry.armed = (result >= 0);
     if (entry.armed) {
+        entry.weaponId = weaponId;
+        ped->SetCurrentWeapon(static_cast<eWeaponType>(weaponId));
         logger->Info("Armed civilian ref=%d weapon=%d personality=%u",
                      ref, weaponId, static_cast<unsigned>(entry.personality));
     }
@@ -270,10 +273,15 @@ void ProcessThreat(const ThreatEvent& threat, uint32_t now, int& reactionsThisSc
         if (DistanceSquared(defender->GetPosition(), victim->GetPosition()) > radiusSqr) continue;
         if (entry.hasReacted && static_cast<uint32_t>(now - entry.lastReactionMs) < cooldown) continue;
 
-        if (entry.personality == Personality::Coward) {
+        // Cowards may flee when witnessing violence, but must defend themselves
+        // when they are the actual victim of the attack.
+        if (entry.personality == Personality::Coward && !isVictim) {
             ApplyFleeTask(entry.ref, threat.attackerRef);
         } else {
-            if (!entry.armed) continue;
+            if (!entry.armed || entry.weaponId < 0) continue;
+            // Re-select the assigned firearm immediately before issuing the
+            // combat task so the AI does not fall back to its unarmed style.
+            defender->SetCurrentWeapon(static_cast<eWeaponType>(entry.weaponId));
             ApplyDefendTask(entry.ref, threat.attackerRef);
         }
 
