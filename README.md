@@ -8,15 +8,17 @@ Native AML plugin for GTA SA Android 2.10 ARM64. Target output: one library, `li
 - Civilian-only tracking; player, police, gangs and mission ped types are excluded.
 - One-time weapon roll per observed civilian: Pistol (22) or Micro Uzi (28), with configurable chance and weights (default 100%). Assigned firearms are explicitly selected before combat.
 - Persistent per-ped personality: Brave, Normal, Coward, or Selfish.
-- Uses the PSDK ped damage-response event to detect a ped attacking the player or a tracked civilian.
-- Brave civilians defend themselves and may defend the player / nearby civilians.
+- Uses the PSDK ped damage-response event to detect melee and bullet hits against the player or a tracked civilian.
+- Uses the PSDK weapon-fire event to detect gunshots; when free-aim has no ped target, it checks for the nearest tracked civilian around the shot target position.
+- Armed civilians defend themselves with their assigned firearm when attacked.
+- Armed nearby civilians can join in with their assigned firearm when they detect an attack or gunfire.
 - Normal civilians use a configurable probability to join an eligible defense.
 - Cowards flee when witnessing violence, but defend themselves when they are directly attacked.
 - Selfish civilians only defend themselves.
 - Reaction cooldown is per civilian; repeated damage events are coalesced in a bounded queue.
 - Reaction count per scan is capped to avoid bursts of task injection.
 
-Combat tasks use GTA SA script opcodes from the AML PSDK: timed `TASK_KILL_CHAR_ON_FOOT_TIMED` and `TASK_SMART_FLEE_CHAR`. The timed attack task returns the ped to ambient AI after its configured duration.
+Combat uses GTA SA `TASK_KILL_CHAR_ON_FOOT` (opcode 05E2), which directs the ped to attack with its currently selected weapon. The plugin explicitly re-selects the assigned firearm before issuing the task, then clears the combat task after `AttackDurationMs` so ambient AI can resume. Coward flee behavior continues to use `TASK_SMART_FLEE_CHAR`.
 
 ## Build
 
@@ -39,7 +41,7 @@ Edit `configs/ArmedNpc.ini`. The plugin config name is `ArmedNpc`; use the same 
 - `GENERAL`: Enabled, WeaponChance, MaxTrackedPeds, ScanIntervalMs
 - `WEAPONS`: PistolEnabled, PistolWeaponId, PistolWeight, MicroUziEnabled, MicroUziWeaponId, MicroUziWeight
 - `PERSONALITY`: BraveWeight, NormalWeight, CowardWeight, SelfishWeight, NormalHelpChance, DefendPlayer, DefendCivilians
-- `REACTION`: SelfDefense, ReactToPlayerAttack, ReactToCivilianAttack, ThreatRadius, ReactionCooldownMs, AttackDurationMs, FleeRadius, FleeDurationMs
+- `REACTION`: SelfDefense, ReactToPlayerAttack, ReactToCivilianAttack, ReactToGunfire, ThreatRadius, GunfireVictimRadius, ReactionCooldownMs, AttackDurationMs, FleeRadius, FleeDurationMs
 - `PERFORMANCE`: MaxReactionsPerScan
 
 ## Verification status
