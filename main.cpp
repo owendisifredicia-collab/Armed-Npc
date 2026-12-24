@@ -22,7 +22,6 @@ enum class Personality : uint8_t { Brave, Normal, Coward, Selfish };
 struct TrackedPed {
     int ref = -1;
     Personality personality = Personality::Normal;
-    bool weaponRolled = false;
 };
 
 TrackedPed g_tracked[kHardTrackedLimit]{};
@@ -126,7 +125,6 @@ void TrackNewCivilian(CPed* ped) {
     TrackedPed& entry = g_tracked[g_trackedCount++];
     entry.ref = ref;
     entry.personality = ChoosePersonality();
-    entry.weaponRolled = true;
 
     const int chance = ClampInt(cfg->GetInt("WeaponChance", 65, "GENERAL"), 0, 100);
     if (RandomRange(100) >= chance) return;
