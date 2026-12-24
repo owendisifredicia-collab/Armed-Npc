@@ -14,21 +14,14 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Accept Android SDK licenses
-        shell: bash
-        run: |
-          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -mindepth 2 -maxdepth 2 -type f -name sdkmanager | sort -V | tail -n 1)"
-          if [ -z "$SDKMANAGER" ]; then
-            echo "Android sdkmanager was not found under $ANDROID_HOME/cmdline-tools"
-            exit 1
-          fi
-          yes | "$SDKMANAGER" --licenses
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
 
       - name: Install Android NDK
-        shell: bash
         run: |
-          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -mindepth 2 -maxdepth 2 -type f -name sdkmanager | sort -V | tail -n 1)"
-          "$SDKMANAGER" --install "ndk;27.2.12479018"
+          sdkmanager --install "ndk;27.2.12479018"
           echo "$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_PATH"
 
       - name: Build libArmedNpc.so
