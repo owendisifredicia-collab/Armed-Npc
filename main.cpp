@@ -7,25 +7,41 @@
 
 #include <aml-psdk/game_sa/Events.h>
 #include <aml-psdk/game_sa/base/Timer.h>
+#include <aml-psdk/game_sa/entity/Entity.h>
 #include <aml-psdk/game_sa/entity/Ped.h>
+#include <aml-psdk/game_sa/entity/PedDamageResponseCalculator.h>
 #include <aml-psdk/game_sa/enum/PedEnums.h>
 #include <aml-psdk/game_sa/enum/WeaponType.h>
 #include <aml-psdk/game_sa/other/Pools.h>
+#include <aml-psdk/game_sa/utils/OpcodeCaller.h>
 
-MYMODCFGNAME(net.owendisifredicia.armednpc, ArmedNpc, 0.1.0, Owen, ArmedNpc)
+MYMODCFGNAME(net.owendisifredicia.armednpc, ArmedNpc, 0.2.0, Owen, ArmedNpc)
 
 namespace {
 constexpr int kHardTrackedLimit = 512;
+constexpr int kThreatQueueSize = 24;
 
 enum class Personality : uint8_t { Brave, Normal, Coward, Selfish };
 
 struct TrackedPed {
     int ref = -1;
     Personality personality = Personality::Normal;
+    bool armed = false;
+    bool hasReacted = false;
+    uint32_t lastReactionMs = 0;
+};
+
+struct ThreatEvent {
+    int victimRef = -1;
+    int attackerRef = -1;
 };
 
 TrackedPed g_tracked[kHardTrackedLimit]{};
 int g_trackedCount = 0;
+ThreatEvent g_threatQueue[kThreatQueueSize]{};
+int g_threatRead = 0;
+int g_threatWrite = 0;
+int g_threatCount = 0;
 uint32_t g_lastScanMs = 0;
 uint32_t g_rngState = 0xA341316Cu;
 bool g_missingPoolLogged = false;
@@ -46,6 +62,10 @@ int ClampInt(int value, int low, int high) {
     return std::max(low, std::min(value, high));
 }
 
+float ClampFloat(float value, float low, float high) {
+    return std::max(low, std::min(value, high));
+}
+
 bool IsCivilian(const CPed* ped) {
     if (!ped || ped->IsPlayer()) return false;
     switch (static_cast<ePedType>(ped->m_nPedType)) {
@@ -59,6 +79,21 @@ bool IsCivilian(const CPed* ped) {
         default:
             return false;
     }
+}
+
+bool IsAliveOnFoot(const CPed* ped) {
+    return ped && ped->GetHealth() > 0.0f &&
+           ped->m_ePedState != PEDSTATE_DEAD &&
+           ped->m_ePedState != PEDSTATE_DIE &&
+           ped->m_ePedState != PEDSTATE_DIE_BY_STEALTH &&
+           !ped->bInVehicle;
+}
+
+float DistanceSquared(const CVector& a, const CVector& b) {
+    const float dx = a.x - b.x;
+    const float dy = a.y - b.y;
+    const float dz = a.z - b.z;
+    return dx * dx + dy * dy + dz * dz;
 }
 
 int FindTracked(int ref) {
@@ -114,7 +149,7 @@ int ChooseWeapon() {
 }
 
 void TrackNewCivilian(CPed* ped) {
-    if (!IsCivilian(ped) || ped->GetHealth() <= 0.0f) return;
+    if (!IsCivilian(ped) || !IsAliveOnFoot(ped)) return;
     const int ref = CPools::GetPedRef(ped);
     if (ref < 0 || FindTracked(ref) >= 0) return;
 
@@ -131,11 +166,122 @@ void TrackNewCivilian(CPed* ped) {
 
     const int weaponId = ChooseWeapon();
     if (weaponId < 0) return;
+
     const uint32_t ammo = (weaponId == 22) ? 60u : 120u;
     const int result = ped->GiveWeapon(static_cast<eWeaponType>(weaponId), ammo, true);
-    if (result >= 0) {
+    entry.armed = (result >= 0);
+    if (entry.armed) {
         logger->Info("Armed civilian ref=%d weapon=%d personality=%u",
                      ref, weaponId, static_cast<unsigned>(entry.personality));
+    }
+}
+
+void QueueThreat(int victimRef, int attackerRef) {
+    if (victimRef < 0 || attackerRef < 0 || victimRef == attackerRef) return;
+
+    // Coalesce repeated hit events for the same pair while they are queued.
+    for (int i = 0, pos = g_threatRead; i < g_threatCount; ++i) {
+        if (g_threatQueue[pos].victimRef == victimRef &&
+            g_threatQueue[pos].attackerRef == attackerRef) return;
+        pos = (pos + 1) % kThreatQueueSize;
+    }
+
+    if (g_threatCount == kThreatQueueSize) {
+        g_threatRead = (g_threatRead + 1) % kThreatQueueSize;
+        --g_threatCount;
+    }
+    g_threatQueue[g_threatWrite] = {victimRef, attackerRef};
+    g_threatWrite = (g_threatWrite + 1) % kThreatQueueSize;
+    ++g_threatCount;
+}
+
+bool PopThreat(ThreatEvent& event) {
+    if (g_threatCount <= 0) return false;
+    event = g_threatQueue[g_threatRead];
+    g_threatRead = (g_threatRead + 1) % kThreatQueueSize;
+    --g_threatCount;
+    return true;
+}
+
+void ApplyFleeTask(CPed* defender, int defenderRef, int attackerRef) {
+    const float radius = ClampFloat(cfg->GetFloat("FleeRadius", 45.0f, "REACTION"), 10.0f, 200.0f);
+    const int duration = ClampInt(cfg->GetInt("FleeDurationMs", 7000, "REACTION"), 1000, 30000);
+    Command<TASK_SMART_FLEE_CHAR>(defenderRef, attackerRef, radius, duration);
+}
+
+void ApplyDefendTask(CPed* defender, int defenderRef, int attackerRef) {
+    if (!defender || !defender->IsPedShootable()) return;
+    Command<TASK_KILL_CHAR_ON_FOOT>(defenderRef, attackerRef);
+}
+
+void ProcessThreat(const ThreatEvent& threat, uint32_t now, int& reactionsThisScan) {
+    CPed* victim = CPools::GetPed(threat.victimRef);
+    CPed* attacker = CPools::GetPed(threat.attackerRef);
+    if (!victim || !attacker || !IsAliveOnFoot(attacker)) return;
+    if (victim->GetHealth() <= 0.0f) return;
+
+    const bool victimIsPlayer = victim->IsPlayer();
+    const int victimTrackIndex = FindTracked(threat.victimRef);
+    const bool victimIsTrackedCivilian = victimTrackIndex >= 0;
+
+    if (victimIsPlayer && !cfg->GetBool("ReactToPlayerAttack", true, "REACTION")) return;
+    if (!victimIsPlayer && (!victimIsTrackedCivilian ||
+        !cfg->GetBool("ReactToCivilianAttack", true, "REACTION"))) return;
+
+    const float radius = ClampFloat(cfg->GetFloat("ThreatRadius", 25.0f, "REACTION"), 5.0f, 100.0f);
+    const float radiusSqr = radius * radius;
+    const uint32_t cooldown = static_cast<uint32_t>(ClampInt(
+        cfg->GetInt("ReactionCooldownMs", 5000, "REACTION"), 500, 60000));
+    const int maxReactions = ClampInt(
+        cfg->GetInt("MaxReactionsPerScan", 4, "PERFORMANCE"), 1, 32);
+    const float normalHelpChance = static_cast<float>(ClampInt(
+        cfg->GetInt("NormalHelpChance", 55, "PERSONALITY"), 0, 100));
+
+    for (int i = 0; i < g_trackedCount && reactionsThisScan < maxReactions; ++i) {
+        TrackedPed& entry = g_tracked[i];
+        CPed* defender = CPools::GetPed(entry.ref);
+        if (!defender || !IsAliveOnFoot(defender)) continue;
+
+        const bool isVictim = (entry.ref == threat.victimRef);
+        if (isVictim) {
+            if (!cfg->GetBool("SelfDefense", true, "REACTION")) continue;
+        } else {
+            if (entry.personality == Personality::Selfish) continue;
+            if (!entry.armed && entry.personality != Personality::Coward) continue;
+            if (!victimIsPlayer && !cfg->GetBool("DefendCivilians", true, "PERSONALITY")) continue;
+            if (victimIsPlayer && !cfg->GetBool("DefendPlayer", true, "PERSONALITY")) continue;
+            if (entry.personality == Personality::Normal &&
+                RandomRange(100) >= static_cast<int>(normalHelpChance)) continue;
+        }
+
+        if (DistanceSquared(defender->GetPosition(), victim->GetPosition()) > radiusSqr) continue;
+        if (entry.hasReacted && static_cast<uint32_t>(now - entry.lastReactionMs) < cooldown) continue;
+
+        if (entry.personality == Personality::Coward) {
+            ApplyFleeTask(defender, entry.ref, threat.attackerRef);
+        } else {
+            if (!entry.armed) continue;
+            ApplyDefendTask(defender, entry.ref, threat.attackerRef);
+        }
+
+        entry.hasReacted = true;
+        entry.lastReactionMs = now;
+        ++reactionsThisScan;
+        logger->Info("Reaction ped=%d target=%d personality=%u",
+                     entry.ref, threat.attackerRef, static_cast<unsigned>(entry.personality));
+    }
+}
+
+void ProcessThreatQueue(uint32_t now) {
+    const int maxReactions = ClampInt(
+        cfg->GetInt("MaxReactionsPerScan", 4, "PERFORMANCE"), 1, 32);
+    int reactionsThisScan = 0;
+    ThreatEvent threat;
+    int processedEvents = 0;
+    while (processedEvents < kThreatQueueSize && PopThreat(threat)) {
+        ProcessThreat(threat, now, reactionsThisScan);
+        ++processedEvents;
+        if (reactionsThisScan >= maxReactions) break;
     }
 }
 
@@ -165,14 +311,32 @@ ON_MOD_LOAD() {
     g_rngState ^= CTimer::GetTimeMS();
     if (g_rngState == 0) g_rngState = 0xA341316Cu;
 
-    logger->Info("ArmedNpc 0.1.0 loaded");
+    logger->Info("ArmedNpc 0.2.0 loaded");
+    Events::pedDamageResponseEvent += [](
+        CPedDamageResponseCalculator* calculator,
+        CPed* victim,
+        CPedDamageResponse& response,
+        bool /*speak*/) {
+        if (!calculator || !victim || !response.m_bAffectsPed) return;
+        const CEntity* inflictor = calculator->m_pInflictor;
+        if (!inflictor || !inflictor->IsPed()) return;
+
+        CPed* attacker = static_cast<CPed*>(const_cast<CEntity*>(inflictor));
+        const int victimRef = CPools::GetPedRef(victim);
+        const int attackerRef = CPools::GetPedRef(attacker);
+        QueueThreat(victimRef, attackerRef);
+    };
+
     Events::gameProcessEvent += []() {
         if (!cfg->GetBool("Enabled", true, "GENERAL")) return;
+
         const uint32_t now = CTimer::GetTimeMS();
         const uint32_t interval = static_cast<uint32_t>(ClampInt(
             cfg->GetInt("ScanIntervalMs", 750, "GENERAL"), 100, 10000));
         if (static_cast<uint32_t>(now - g_lastScanMs) < interval) return;
         g_lastScanMs = now;
+
         ScanPedPool();
+        ProcessThreatQueue(now);
     };
 }
