@@ -81,7 +81,7 @@ bool IsCivilian(const CPed* ped) {
     }
 }
 
-bool IsAliveOnFoot(const CPed* ped) {
+bool IsAliveOnFoot(CPed* ped) {
     return ped && ped->GetHealth() > 0.0f &&
            ped->m_ePedState != PEDSTATE_DEAD &&
            ped->m_ePedState != PEDSTATE_DIE &&
@@ -203,7 +203,7 @@ bool PopThreat(ThreatEvent& event) {
     return true;
 }
 
-void ApplyFleeTask(CPed* defender, int defenderRef, int attackerRef) {
+void ApplyFleeTask(int defenderRef, int attackerRef) {
     const float radius = ClampFloat(cfg->GetFloat("FleeRadius", 45.0f, "REACTION"), 10.0f, 200.0f);
     const int duration = ClampInt(cfg->GetInt("FleeDurationMs", 7000, "REACTION"), 1000, 30000);
     Command<TASK_SMART_FLEE_CHAR>(defenderRef, attackerRef, radius, duration);
@@ -258,7 +258,7 @@ void ProcessThreat(const ThreatEvent& threat, uint32_t now, int& reactionsThisSc
         if (entry.hasReacted && static_cast<uint32_t>(now - entry.lastReactionMs) < cooldown) continue;
 
         if (entry.personality == Personality::Coward) {
-            ApplyFleeTask(defender, entry.ref, threat.attackerRef);
+            ApplyFleeTask(entry.ref, threat.attackerRef);
         } else {
             if (!entry.armed) continue;
             ApplyDefendTask(defender, entry.ref, threat.attackerRef);
