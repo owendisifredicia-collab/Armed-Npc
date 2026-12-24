@@ -42,6 +42,7 @@ ThreatEvent g_threatQueue[kThreatQueueSize]{};
 int g_threatRead = 0;
 int g_threatWrite = 0;
 int g_threatCount = 0;
+int g_reactionsThisScan = 0;
 uint32_t g_lastScanMs = 0;
 uint32_t g_rngState = 0xA341316Cu;
 bool g_missingPoolLogged = false;
@@ -209,8 +210,7 @@ void ApplyFleeTask(int defenderRef, int attackerRef) {
     Command<TASK_SMART_FLEE_CHAR>(defenderRef, attackerRef, radius, duration);
 }
 
-void ApplyDefendTask(CPed* defender, int defenderRef, int attackerRef) {
-    if (!defender || !defender->IsPedShootable()) return;
+void ApplyDefendTask(int defenderRef, int attackerRef) {
     Command<TASK_KILL_CHAR_ON_FOOT>(defenderRef, attackerRef);
 }
 
@@ -275,13 +275,12 @@ void ProcessThreat(const ThreatEvent& threat, uint32_t now, int& reactionsThisSc
 void ProcessThreatQueue(uint32_t now) {
     const int maxReactions = ClampInt(
         cfg->GetInt("MaxReactionsPerScan", 4, "PERFORMANCE"), 1, 32);
-    int reactionsThisScan = 0;
     ThreatEvent threat;
     int processedEvents = 0;
     while (processedEvents < kThreatQueueSize && PopThreat(threat)) {
-        ProcessThreat(threat, now, reactionsThisScan);
+        ProcessThreat(threat, now, g_reactionsThisScan);
         ++processedEvents;
-        if (reactionsThisScan >= maxReactions) break;
+        if (g_reactionsThisScan >= maxReactions) break;
     }
 }
 
@@ -317,6 +316,7 @@ ON_MOD_LOAD() {
         CPed* victim,
         CPedDamageResponse& response,
         bool /*speak*/) {
+        if (!cfg->GetBool("Enabled", true, "GENERAL")) return;
         if (!calculator || !victim || !response.m_bAffectsPed) return;
         const CEntity* inflictor = calculator->m_pInflictor;
         if (!inflictor || !inflictor->IsPed()) return;
@@ -333,10 +333,14 @@ ON_MOD_LOAD() {
         const uint32_t now = CTimer::GetTimeMS();
         const uint32_t interval = static_cast<uint32_t>(ClampInt(
             cfg->GetInt("ScanIntervalMs", 750, "GENERAL"), 100, 10000));
-        if (static_cast<uint32_t>(now - g_lastScanMs) < interval) return;
-        g_lastScanMs = now;
+        if (static_cast<uint32_t>(now - g_lastScanMs) >= interval) {
+            g_lastScanMs = now;
+            g_reactionsThisScan = 0;
+            ScanPedPool();
+        }
 
-        ScanPedPool();
+        // Drain the small, bounded threat queue every frame so defensive
+        // reactions do not wait for the next ped-pool scan interval.
         ProcessThreatQueue(now);
     };
 }
