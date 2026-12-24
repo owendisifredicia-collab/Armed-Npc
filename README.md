@@ -6,12 +6,12 @@ Native AML plugin for GTA SA Android 2.10 ARM64. Target output: one library, `li
 
 - Periodic ped-pool scan; no full-world scan every frame.
 - Civilian-only tracking; player, police, gangs and mission ped types are excluded.
-- One-time weapon roll per observed civilian: Pistol (22) or Micro Uzi (28), with configurable chance and weights.
+- One-time weapon roll per observed civilian: Pistol (22) or Micro Uzi (28), with configurable chance and weights (default 100%). Assigned firearms are explicitly selected before combat.
 - Persistent per-ped personality: Brave, Normal, Coward, or Selfish.
 - Uses the PSDK ped damage-response event to detect a ped attacking the player or a tracked civilian.
 - Brave civilians defend themselves and may defend the player / nearby civilians.
 - Normal civilians use a configurable probability to join an eligible defense.
-- Cowards flee from the attacker when threatened, including when they are the victim.
+- Cowards flee when witnessing violence, but defend themselves when they are directly attacked.
 - Selfish civilians only defend themselves.
 - Reaction cooldown is per civilian; repeated damage events are coalesced in a bounded queue.
 - Reaction count per scan is capped to avoid bursts of task injection.
@@ -39,7 +39,7 @@ Edit `configs/ArmedNpc.ini`. The plugin config name is `ArmedNpc`; use the same 
 - `GENERAL`: Enabled, WeaponChance, MaxTrackedPeds, ScanIntervalMs
 - `WEAPONS`: PistolEnabled, PistolWeaponId, PistolWeight, MicroUziEnabled, MicroUziWeaponId, MicroUziWeight
 - `PERSONALITY`: BraveWeight, NormalWeight, CowardWeight, SelfishWeight, NormalHelpChance, DefendPlayer, DefendCivilians
-- `REACTION`: SelfDefense, ReactToPlayerAttack, ReactToCivilianAttack, ThreatRadius, ReactionCooldownMs, FleeRadius, FleeDurationMs
+- `REACTION`: SelfDefense, ReactToPlayerAttack, ReactToCivilianAttack, ThreatRadius, ReactionCooldownMs, AttackDurationMs, FleeRadius, FleeDurationMs
 - `PERFORMANCE`: MaxReactionsPerScan
 
 ## Verification status
