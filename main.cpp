@@ -114,8 +114,15 @@ void RemoveTrackedAt(int index) {
 
 void PruneStaleRefs() {
     for (int i = 0; i < g_trackedCount;) {
-        if (!CPools::GetPed(g_tracked[i].ref)) RemoveTrackedAt(i);
-        else ++i;
+        CPed* ped = CPools::GetPed(g_tracked[i].ref);
+        if (!ped || ped->GetHealth() <= 0.0f ||
+            ped->m_ePedState == PEDSTATE_DEAD ||
+            ped->m_ePedState == PEDSTATE_DIE ||
+            ped->m_ePedState == PEDSTATE_DIE_BY_STEALTH) {
+            RemoveTrackedAt(i);
+        } else {
+            ++i;
+        }
     }
 }
 
@@ -211,13 +218,19 @@ void ApplyFleeTask(int defenderRef, int attackerRef) {
 }
 
 void ApplyDefendTask(int defenderRef, int attackerRef) {
-    Command<TASK_KILL_CHAR_ON_FOOT>(defenderRef, attackerRef);
+    const int duration = ClampInt(
+        cfg->GetInt("AttackDurationMs", 5000, "REACTION"), 1000, 15000);
+    // Timed combat task lets ambient AI resume if the threat disappears.
+    Command<TASK_KILL_CHAR_ON_FOOT_TIMED>(defenderRef, attackerRef, duration);
 }
 
 void ProcessThreat(const ThreatEvent& threat, uint32_t now, int& reactionsThisScan) {
     CPed* victim = CPools::GetPed(threat.victimRef);
     CPed* attacker = CPools::GetPed(threat.attackerRef);
-    if (!victim || !attacker || !IsAliveOnFoot(attacker)) return;
+    if (!victim || !attacker || attacker->GetHealth() <= 0.0f) return;
+    if (attacker->m_ePedState == PEDSTATE_DEAD ||
+        attacker->m_ePedState == PEDSTATE_DIE ||
+        attacker->m_ePedState == PEDSTATE_DIE_BY_STEALTH) return;
     if (victim->GetHealth() <= 0.0f) return;
 
     const bool victimIsPlayer = victim->IsPlayer();
@@ -275,6 +288,7 @@ void ProcessThreat(const ThreatEvent& threat, uint32_t now, int& reactionsThisSc
 void ProcessThreatQueue(uint32_t now) {
     const int maxReactions = ClampInt(
         cfg->GetInt("MaxReactionsPerScan", 4, "PERFORMANCE"), 1, 32);
+    if (g_reactionsThisScan >= maxReactions) return;
     ThreatEvent threat;
     int processedEvents = 0;
     while (processedEvents < kThreatQueueSize && PopThreat(threat)) {

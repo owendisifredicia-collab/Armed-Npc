@@ -16,7 +16,7 @@ Native AML plugin for GTA SA Android 2.10 ARM64. Target output: one library, `li
 - Reaction cooldown is per civilian; repeated damage events are coalesced in a bounded queue.
 - Reaction count per scan is capped to avoid bursts of task injection.
 
-Combat tasks use GTA SA script opcodes from the AML PSDK: `TASK_KILL_CHAR_ON_FOOT` and `TASK_SMART_FLEE_CHAR`.
+Combat tasks use GTA SA script opcodes from the AML PSDK: timed `TASK_KILL_CHAR_ON_FOOT_TIMED` and `TASK_SMART_FLEE_CHAR`. The timed attack task returns the ped to ambient AI after its configured duration.
 
 ## Build
 
