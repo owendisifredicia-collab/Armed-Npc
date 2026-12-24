@@ -67,7 +67,7 @@ float ClampFloat(float value, float low, float high) {
     return std::max(low, std::min(value, high));
 }
 
-bool IsCivilian(const CPed* ped) {
+bool IsCivilian(CPed* ped) {
     if (!ped || ped->IsPlayer()) return false;
     switch (static_cast<ePedType>(ped->m_nPedType)) {
         case PED_TYPE_CIVMALE:
@@ -274,7 +274,7 @@ void ProcessThreat(const ThreatEvent& threat, uint32_t now, int& reactionsThisSc
             ApplyFleeTask(entry.ref, threat.attackerRef);
         } else {
             if (!entry.armed) continue;
-            ApplyDefendTask(defender, entry.ref, threat.attackerRef);
+            ApplyDefendTask(entry.ref, threat.attackerRef);
         }
 
         entry.hasReacted = true;
